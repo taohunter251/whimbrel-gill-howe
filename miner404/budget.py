@@ -71,12 +71,13 @@ class Budget:
         self.credits = 0.0
         self._reserved_calls = 0
         self._reserved_credits = 0.0
+        self.safety = SAFETY
 
     def allows(self, estimates: list[float], keep_calls: int = 0, keep_credits: float = 0.0) -> bool:
         with self._lock:
             calls = self.calls + self._reserved_calls + len(estimates) + keep_calls
             credits = self.credits + self._reserved_credits + sum(estimates) + keep_credits
-            return calls <= CALL_LIMIT and credits <= CREDIT_LIMIT * (1 - SAFETY)
+            return calls <= CALL_LIMIT and credits <= CREDIT_LIMIT * (1 - self.safety)
 
     def allows_hard(self, estimates: Sequence[float], keep_calls: int = 0) -> bool:
 
@@ -88,7 +89,7 @@ class Budget:
     def reserve(self, estimate: float) -> bool:
         with self._lock:
             if (self.calls + self._reserved_calls + 1 > CALL_LIMIT
-                    or self.credits + self._reserved_credits + estimate > CREDIT_LIMIT * (1 - SAFETY)):
+                    or self.credits + self._reserved_credits + estimate > CREDIT_LIMIT * (1 - self.safety)):
                 return False
             self._reserved_calls += 1
             self._reserved_credits += estimate

@@ -13,6 +13,7 @@ from PIL import Image
 
 LOW, TOP, THIN = 0.2, 0.5, 0.25
 ANGLES = (15, 22, 30)
+LARGE_PHOTO = (1328, 1328)
 BAKE = "__bake404(THREE, root);"
 _SIZE = "const __low = new THREE.Box3().setFromObject(root, true).getSize(new THREE.Vector3());"
 _WIDTH = r"Math\.max\(__low\.x, __low\.z\)"
@@ -33,6 +34,11 @@ USER = (
     "a face, opening, inside, top or underside the photo shows but the view hides, or one the view shows but the photo hides; an outline of other proportions; an object that looks tipped over where the photo shows it standing on the ground.\n"
     "For each sheet give every view a penalty from 0 (like the photo) to 10 (another object). Judge only what the leaning changes: ignore materials, colours and modelling faults, they are the same on every sheet. "
     "Then name the sheet with the lowest total. When two sheets are about equally good, set sure to false.")
+
+
+def large_photo(photo: bytes) -> bool:
+    with Image.open(io.BytesIO(photo)) as image:
+        return image.size == LARGE_PHOTO
 
 
 def at_angle(source: str, angle: int) -> str | None:

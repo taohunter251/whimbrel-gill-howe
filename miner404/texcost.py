@@ -28,6 +28,7 @@ from dataclasses import dataclass
 
 PIXELS_MIN = 16384
 DEFAULT_TRIPS = 8
+CACHE_KEYS = 64
 UNROLL = 16
 STEP_BUDGET = 400000
 CALL_DEPTH = 24
@@ -214,6 +215,7 @@ def weighted(c: dict[str, float]) -> float:
 
 class Walker:
     def __init__(self, src: str) -> None:
+        self.once: dict[tuple, object] = {}
         self.toks = tokenize(src)
         self.pairs = self._pairs()
         self.funcs: list[Func] = []
@@ -969,6 +971,12 @@ class Walker:
                 return
             k = e + 1
 
+    def remembers(self, f: Func) -> bool:
+        """The body starts with: if (store.has(key)) return store.get(key)."""
+        words = [t[1] for t in self.toks[f.body[0]:min(f.body[1], f.body[0] + 26)]]
+        text = " ".join(words[1:] if words[:1] == ["{"] else words)
+        return _REMEMBERS.match(text) is not None
+
     def _call(self, k: int, env: dict, func: Func | None, runs: float, c: dict[str, float]) -> None:
         toks = self.toks
         v = toks[k][1]
@@ -998,6 +1006,21 @@ class Walker:
         callee = self.resolve(v, func)
         if callee is None or callee.fid in self.active:
             c["meth"] += 1
+            return
+        if self.remembers(callee):
+            spans = self.split_args(k + 2, e)
+            args = [self.evaluate(x, y, env) for x, y in spans]
+            args = [x if isinstance(x, (float, Arr, Obj, Typed)) else None for x in args]
+            key = (k, *(x if isinstance(x, float) else None for x in args))
+            open_key = any(x is None and any(self.is_id(i) for i in range(*span)) for x, span in zip(args, spans))
+            keys = 1.0 if not open_key else max(1.0, runs) if runs <= CACHE_KEYS else float(DEFAULT_TRIPS)
+            if key not in self.once:
+                self.once[key] = zero()
+                self.once[key] = (self.cost_func(callee, args, env, 1.0), keys)
+            elif isinstance(self.once[key], tuple) and self.once[key][1] < keys:
+                self.once[key] = (self.once[key][0], keys)
+            c["meth"] += 2
+            c["lcall"] += 1
             return
         args = [self.evaluate(x, y, env) for x, y in self.split_args(k + 2, e)]
         args = [x if isinstance(x, (float, Arr, Obj, Typed)) else None for x in args]
@@ -1107,6 +1130,7 @@ class Walker:
         return env
 
 
+_REMEMBERS = re.compile(r"if \( ([\w$]+) \. has \( .*?\) \) (?:\{ )?return \1 \. get \(")
 _EXPORT = re.compile(r"export\s+default\s+function\s*(?:[A-Za-z_$][\w$]*\s*)?\(")
 LIMIT_MS = 4000.0
 
@@ -1150,6 +1174,9 @@ def analyse(source: str) -> Work:
     walker.globals = walker.top_env()
     top = walker.top()
     c = walker.cost_func(top, [None] * len(top.params), walker.globals, 1.0)
+    for entry in walker.once.values():
+        if isinstance(entry, tuple):
+            add(c, *entry)
     ms = sum(WEIGHTS[k] * c["p_" + k] for k in KEYS) / 1e6
     return Work(ms, tuple((name, passes, passes * ns / 1e6) for _, passes, ns, name in walker.loops))
 

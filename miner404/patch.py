@@ -83,13 +83,76 @@ def finished_lines(reply: str) -> int:
     return len(_RANGE.findall(reply or ""))
 
 
-def apply_lines(code: str, reply: str, extract_full) -> PatchResult:
+def _plain(text: str) -> str:
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return re.sub(r"//[^\n]*|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`", "", text)
+
+
+def _balance(text: str) -> tuple[int, ...]:
+    text = _plain(text)
+    return tuple(text.count(a) - text.count(b) for a, b in ("{}", "()", "[]"))
+
+
+def suspects(code: str, reply: str, keep, source: str, errors: str) -> set[int]:
+    """Edits of `keep` the error points at: they hold the reported line, or they open and close other brackets than the lines they replace."""
+    found, lines, rows = _RANGE.findall(reply or ""), code.split("\n"), source.split("\n")
+    wanted = {int(a or b) for a, b in re.findall(r"\((\d+):\d+\)|at line (\d+)", errors)}
+    texts = {rows[n - 1].strip() for n in wanted if 0 < n <= len(rows)} - {"", "}", "{", ");", "});", "};"}
+    held = {i for i in keep if any(row.strip() in texts for row in found[i][3].split("\n"))}
+    if held and "outside of function" not in errors:
+        return held
+    if "PARSE_ERROR" not in errors:
+        return set()
+    odd = set()
+    for i in keep:
+        first, last, quoted, new = found[i]
+        quotes = quoted.rstrip("\n").split("\n")
+        start = _locate(lines, int(first), quotes[0])
+        stop = start if not last or last == first else _locate(lines, int(last), quotes[-1]) if len(quotes) > 1 else None
+        if start is not None and stop is not None and stop >= start and _balance("\n".join(lines[start:stop + 1])) != _balance(new):
+            odd.add(i)
+    return odd or held
+
+
+def _functions(code: str) -> list[tuple[int, int]]:
+    """Line ranges (0-based, inclusive) of the functions inside the module's outer one, by counting braces."""
+    text = re.sub(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|//[^\n]*", lambda m: " " * len(m.group(0)), code)
+    ranges, stack, line = [], [], 0
+    for at, char in enumerate(text):
+        if char == "\n":
+            line += 1
+        elif char == "{":
+            head = text[max(0, at - 240):at].rstrip()
+            stack.append((line, head.endswith("=>") or re.search(r"function\s*[\w$]*\s*\((?:[^()]|\([^()]*\))*\)$", head) is not None))
+        elif char == "}" and stack:
+            first, is_function = stack.pop()
+            if is_function and any(kind for _, kind in stack):
+                ranges.append((first, line))
+    return ranges
+
+
+def same_part(code: str, reply: str, dropped: set[int]) -> set[int]:
+    """The edits that belong with the dropped ones: those inside the same function of the module."""
+    found, lines = _RANGE.findall(reply or ""), code.split("\n")
+    starts = [_locate(lines, int(first), quoted.rstrip("\n").split("\n")[0]) for first, _, quoted, _ in found]
+    ranges, out = _functions(code), set(dropped)
+    for i in dropped:
+        around = [r for r in ranges if starts[i] is not None and r[0] <= starts[i] <= r[1]]
+        if around:
+            low, high = max(around, key=lambda r: r[1] - r[0])
+            out |= {k for k, at in enumerate(starts) if at is not None and low <= at <= high}
+    return out
+
+
+def apply_lines(code: str, reply: str, extract_full, keep=None) -> PatchResult:
     """Edits given as line ranges of `code`. All numbers refer to `code` as it was sent. A reply without any goes to apply."""
     found = _RANGE.findall(reply or "")
     if not found:
         return apply(code, reply, extract_full)
     lines, result, spans = code.split("\n"), PatchResult(code=None), []
-    for first, last, quoted, replacement in found:
+    for number, (first, last, quoted, replacement) in enumerate(found):
+        if keep is not None and number not in keep:
+            continue
         quotes = quoted.rstrip("\n").split("\n")
         start = _locate(lines, int(first), quotes[0])
         stop = start if not last or last == first else _locate(lines, int(last), quotes[-1]) if len(quotes) > 1 else None
